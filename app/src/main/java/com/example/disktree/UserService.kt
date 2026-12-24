@@ -22,6 +22,7 @@ class UserService : IFiles.Stub() {
                             out.writeBoolean(true)
                             out.writeUTF(it.relativeTo(base).path)
                             out.writeLong(it.length())
+                            out.writeLong(it.lastModified())
                         }
                     out.writeBoolean(false)
                 }
@@ -29,6 +30,9 @@ class UserService : IFiles.Stub() {
         }
         return read
     }
+
+    override fun open(path: String): ParcelFileDescriptor =
+        ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY)
 
     override fun delete(path: String) = File(path).deleteRecursively()
 
