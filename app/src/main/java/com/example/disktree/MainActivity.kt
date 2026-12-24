@@ -21,6 +21,10 @@ import android.view.*
 import android.widget.*
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.pdf.PdfRenderer
 import android.graphics.drawable.Drawable
 import android.media.MediaMetadataRetriever
 import android.media.ThumbnailUtils
@@ -55,7 +59,7 @@ class MainActivity : Activity() {
     private var rows = listOf<Pair<Node, Int>>()
     private val expanded = HashSet<Node>()
     private val thumbs = LruCache<String, Bitmap>(150)
-    private val loader = Executors.newFixedThreadPool(2)
+    private val loader = Executors.newSingleThreadExecutor()
     private lateinit var title: TextView
     private lateinit var list: ListView
 
@@ -212,17 +216,85 @@ class MainActivity : Activity() {
         val cached = thumbs.get(key)
         if (n.icon != null) return image.setImageDrawable(n.icon)
         if (cached != null) return image.setImageBitmap(cached)
-        image.setImageResource(when {
-            n.isDir -> android.R.drawable.ic_menu_more
-            type.startsWith("audio") -> android.R.drawable.ic_media_play
-            else -> android.R.drawable.ic_menu_agenda
-        })
-        if (n.isDir || !(type.startsWith("image") || type.startsWith("video"))) return
+        if (n.isDir) return image.setImageResource(R.drawable.folder)
+        val ext = n.file.extension.lowercase()
+        image.setImageBitmap(typeIcon(ext))
+        val video = type.startsWith("video")
+        val own = video || type.startsWith("image") || type.startsWith("audio") || ext == "apk" || ext == "pdf"
+        if (!own) return
         loader.execute {
             if (image.tag != key) return@execute
-            val bmp = runCatching { load(n.file, type.startsWith("video")) }.getOrNull() ?: return@execute
+            val bmp = runCatching {
+                when {
+                    ext == "apk" -> apkIcon(n.file)
+                    ext == "pdf" -> pdfPage(n.file)
+                    type.startsWith("audio") -> albumArt(n.file)
+                    else -> load(n.file, video)
+                }
+            }.getOrNull() ?: return@execute
             thumbs.put(key, bmp)
             runOnUiThread { if (image.tag == key) image.setImageBitmap(bmp) }
+        }
+    }
+
+    private val typeIcons = HashMap<String, Bitmap>()
+    private fun typeIcon(ext: String) = typeIcons.getOrPut(ext) {
+        val bmp = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.color = Color.LTGRAY
+        c.drawRect(16f, 4f, 80f, 92f, paint)
+        paint.color = Color.WHITE
+        c.drawRect(19f, 7f, 77f, 89f, paint)
+        paint.color = Color.parseColor(when (ext) {
+            "doc", "docx", "txt" -> "#1E5AA8"
+            "xls", "xlsx", "csv" -> "#1D7A46"
+            "ppt", "pptx" -> "#C4511F"
+            "pdf" -> "#C62828"
+            "zip", "rar", "7z" -> "#8D6E00"
+            "mp3", "m4a", "wav", "flac", "ogg" -> "#7B1FA2"
+            else -> "#546E7A"
+        })
+        c.drawRect(8f, 48f, 88f, 78f, paint)
+        paint.color = Color.WHITE
+        paint.textSize = 22f
+        paint.textAlign = Paint.Align.CENTER
+        c.drawText(ext.take(4).uppercase(), 48f, 71f, paint)
+        bmp
+    }
+
+    private fun apkIcon(f: File): Bitmap? {
+        val info = packageManager.getPackageArchiveInfo(f.path, 0)?.applicationInfo ?: return null
+        info.sourceDir = f.path
+        info.publicSourceDir = f.path
+        val icon = info.loadIcon(packageManager)
+        val bmp = Bitmap.createBitmap(160, 160, Bitmap.Config.ARGB_8888)
+        icon.setBounds(0, 0, 160, 160)
+        icon.draw(Canvas(bmp))
+        return bmp
+    }
+
+    private fun descriptor(f: File) =
+        if (isPrivate(f)) service!!.open(f.path)
+        else ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
+
+    private fun albumArt(f: File): Bitmap? = descriptor(f).use { fd ->
+        val m = MediaMetadataRetriever()
+        try {
+            m.setDataSource(fd.fileDescriptor)
+            m.embeddedPicture?.let {
+                val o = BitmapFactory.Options().apply { inSampleSize = 4 }
+                BitmapFactory.decodeByteArray(it, 0, it.size, o)
+            }
+        } finally { m.release() }
+    }
+
+    private fun pdfPage(f: File): Bitmap = PdfRenderer(descriptor(f)).use { pdf ->
+        pdf.openPage(0).use { page ->
+            val bmp = Bitmap.createBitmap(120, 160, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(Color.WHITE)
+            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            bmp
         }
     }
 
